@@ -1,3 +1,4 @@
+const API_BASE = location.pathname.startsWith("/ums") ? "/ums" : "";
 /* UMS Registrar's Ledger — Frontend Controller */
 (function () {
   "use strict";
@@ -309,7 +310,7 @@
   async function exportCsv() {
     if (!canExportCsv()) return;
     try {
-      const res = await fetch("/api/export.csv", { credentials: "same-origin" });
+      const res = await fetch(API_BASE + "/api/export.csv", { credentials: "same-origin" });
       if (!res.ok) {
         const j = await res.json().catch(() => ({}));
         throw new Error(j.error || j.detail || ("HTTP " + res.status));
