@@ -322,6 +322,29 @@ class Handler(BaseHTTPRequestHandler):
                 conn.commit()
                 depts = [dict(r) for r in conn.execute("SELECT id,code,name,head FROM departments ORDER BY code")]
                 courses = [dict(r) for r in conn.execute("SELECT c.id,c.code,c.title,c.credits,d.code AS dept_code FROM courses c JOIN departments d ON d.id=c.department_id ORDER BY c.code")]
+                course_counts = {}
+                for c in courses:
+                    dc = c.get("dept_code", "")
+                    course_counts[dc] = course_counts.get(dc, 0) + 1
+                stu_cols = {r[1] for r in conn.execute("PRAGMA table_info(students)")}
+                if "department_id" in stu_cols:
+                    stu_counts = {r["code"]: r["cnt"] for r in conn.execute(
+                        "SELECT d.code, COUNT(s.student_id) AS cnt FROM departments d LEFT JOIN students s ON s.department_id=d.id GROUP BY d.id"
+                    )}
+                elif "dept_code" in stu_cols:
+                    stu_counts = {r["dept_code"]: r["cnt"] for r in conn.execute(
+                        "SELECT dept_code, COUNT(*) AS cnt FROM students GROUP BY dept_code"
+                    )}
+                elif "department_code" in stu_cols:
+                    stu_counts = {r["department_code"]: r["cnt"] for r in conn.execute(
+                        "SELECT department_code, COUNT(*) AS cnt FROM students GROUP BY department_code"
+                    )}
+                else:
+                    stu_counts = {}
+                for dept in depts:
+                    dc = dept.get("code") or dept.get("dept_code") or ""
+                    dept["course_count"] = course_counts.get(dc, 0)
+                    dept["student_count"] = stu_counts.get(dc, 0)
                 return self._send_json({"departments": depts, "courses": courses})
             finally:
                 conn.close()
@@ -343,7 +366,7 @@ class Handler(BaseHTTPRequestHandler):
                                            FROM grades g JOIN students s ON s.student_id=g.student_id WHERE LOWER(s.email)=LOWER(?)""",
                                         (user["email"],)).fetchall()
                 else:
-                    rows = conn.execute("SELECT grade_id,student_id,course_code,marks,updated_by,updated_at FROM grades ORDER BY grade_id DESC LIMIT 100").fetchall()
+                    rows = conn.execute("SELECT grade_id,student_id,course_code,marks,updated_by,updated_at FROM grades ORDER BY student_id ASC, course_code ASC LIMIT 100").fetchall()
                 return self._send_json({"grades": [dict(r) for r in rows], "can_edit": can_edit})
             finally:
                 conn.close()

@@ -86,7 +86,8 @@
       name: g.student_name ?? g.full_name ?? g.name ?? "",
       course: String(g.course_code ?? g.course ?? ""), title: g.course_title ?? g.title ?? "",
       score: sc, letter: g.letter_grade ?? g.grade ?? scoreLetter(sc),
-      updatedBy: g.updated_by ?? g.faculty ?? "—"
+      updatedBy: g.updated_by ?? g.faculty ?? "—",
+      updatedAt: g.updated_at ?? ""
     };
   }
 
@@ -345,39 +346,150 @@
     } catch (err) { errEl.textContent = "HTTP " + (err.status || 400) + " — " + err.message; errEl.classList.remove("hidden"); }
   }
 
+  function renderMasterDataView() {
+    const depts = state.masterDepts || [];
+    const courses = state.masterCourses || [];
+    const active = state.masterDept || "";
+    const filtered = active
+      ? courses.filter((c) => (c.dept_code || c.department_code || "") === active)
+      : courses;
+
+    $("departments-grid").innerHTML = depts.map((x) => {
+      const code = x.code || x.dept_code || "";
+      const name = x.name || x.title || code;
+      const cCnt = x.course_count ?? x.courses ?? courses.filter((c) => (c.dept_code || c.department_code || "") === code).length;
+      const sCnt = x.student_count ?? x.students ?? "—";
+      const isActive = active === code;
+      return `<article class="dept-card${isActive ? " active" : ""}" role="button" tabindex="0" aria-pressed="${isActive ? "true" : "false"}" aria-label="Filter courses for ${esc(name)}" data-dept-card="${esc(code)}">
+          <div class="dept-card-top">
+            <span class="stamp stamp-cobalt">${esc(code)}</span>
+            <span class="mono-tiny ${isActive ? "" : "muted"}">${isActive ? "ACTIVE ✓" : "FILTER →"}</span>
+          </div>
+          <h3 class="dept-name">${esc(name)}</h3>
+          <div class="dept-meta">HOD: ${esc(x.head_name || x.head || "—")}</div>
+          <div class="dept-meta">${esc(x.building || x.location || "Main Campus")}</div>
+          <div class="dept-stats"><span>${esc(cCnt)} ${Number(cCnt) === 1 ? "COURSE" : "COURSES"}</span><span>${esc(sCnt)} ${Number(sCnt) === 1 ? "STUDENT" : "STUDENTS"}</span></div>
+          <div class="dept-card-actions">
+            <button type="button" class="btn btn-outline btn-xs" data-view-stu="${esc(code)}">View Students →</button>
+          </div>
+        </article>`;
+    }).join("");
+
+    $("courses-count-tag").textContent = (active ? active + " · " : "") + filtered.length + (filtered.length === 1 ? " COURSE" : " COURSES");
+    const activeDeptObj = depts.find((x) => (x.code || x.dept_code || "") === active);
+    const bar = active ? `<div class="dept-filter-bar">
+        <span class="mono-tiny">Filtered: <strong>${esc(active)}</strong>${activeDeptObj ? " — " + esc(activeDeptObj.name || activeDeptObj.title || "") : ""}</span>
+        <div class="btn-group">
+          <button type="button" class="btn btn-cobalt btn-xs" data-view-stu="${esc(active)}">View Students →</button>
+          <button type="button" class="btn btn-outline btn-xs" id="md-clear-dept">Show All</button>
+        </div>
+      </div>` : "";
+    const table = filtered.length
+      ? `<table class="ledger-table"><thead><tr><th>Code</th><th>Course Title</th><th>Dept</th><th class="center">Credits</th></tr></thead><tbody>${filtered.map((c) => `<tr><td class="roll-cell">${esc(c.code || c.course_code || "")}</td><td><strong>${esc(c.title || c.name || "")}</strong></td><td class="mono">${esc(c.dept_code || c.department_code || "")}</td><td class="mono center">${esc(c.credits ?? "—")}</td></tr>`).join("")}</tbody></table>`
+      : `<div class="empty-state">No courses registered for ${esc(active)}.</div>`;
+    $("courses-table-wrap").innerHTML = bar + table;
+
+    const toggleDept = (code) => {
+      state.masterDept = state.masterDept === code ? "" : code;
+      renderMasterDataView();
+    };
+    const jumpToStudents = async (code) => {
+      if (!state.depts.length) {
+        state.depts = depts.map((x) => ({ code: x.code || x.dept_code || "", name: x.name || x.title || x.code || "" }));
+      }
+      const sel = $("stu-dept-filter");
+      if (sel && sel.options.length <= 1) {
+        sel.innerHTML = '<option value="">All Departments</option>' + state.depts.map((x) => `<option value="${esc(x.code)}">${esc(x.code)} — ${esc(x.name)}</option>`).join("");
+      }
+      $("stu-search").value = "";
+      $("stu-dept-filter").value = code;
+      state.page = 1;
+      await switchTab("students");
+    };
+
+    $("departments-grid").querySelectorAll("[data-dept-card]").forEach((card) => {
+      card.addEventListener("click", (e) => { if (!e.target.closest("[data-view-stu]")) toggleDept(card.dataset.deptCard); });
+      card.addEventListener("keydown", (e) => {
+        if (e.target.closest("[data-view-stu]")) return;
+        if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggleDept(card.dataset.deptCard); }
+      });
+    });
+    document.querySelectorAll("#tab-master-data [data-view-stu]").forEach((btn) => {
+      btn.addEventListener("click", (e) => { e.stopPropagation(); jumpToStudents(btn.dataset.viewStu); });
+    });
+    const clr = $("md-clear-dept");
+    if (clr) clr.addEventListener("click", () => { state.masterDept = ""; renderMasterDataView(); });
+  }
+
   async function loadMasterData() {
     try {
       const d = await api("/api/master-data");
-      const depts = d.departments || [], courses = d.courses || [];
-      $("departments-grid").innerHTML = depts.map((x) => `
-        <article class="dept-card">
-          <div><span class="stamp stamp-cobalt">${esc(x.code || x.dept_code || "")}</span></div>
-          <h3 class="dept-name">${esc(x.name || x.title || "")}</h3>
-          <div class="dept-meta">HOD: ${esc(x.head_name || x.head || "—")}</div>
-          <div class="dept-meta">${esc(x.building || x.location || "Main Campus")}</div>
-          <div class="dept-stats"><span>${esc(x.course_count ?? x.courses ?? "—")} COURSES</span><span>${esc(x.student_count ?? x.students ?? "—")} STUDENTS</span></div>
-        </article>`).join("");
-      $("courses-count-tag").textContent = courses.length + " COURSES";
-      $("courses-table-wrap").innerHTML = `<table class="ledger-table"><thead><tr><th>Code</th><th>Course Title</th><th>Dept</th><th class="center">Credits</th><th class="center">Sem</th></tr></thead><tbody>${courses.map((c) => `<tr><td class="roll-cell">${esc(c.code || c.course_code || "")}</td><td><strong>${esc(c.title || c.name || "")}</strong></td><td class="mono">${esc(c.dept_code || c.department_code || "")}</td><td class="mono center">${esc(c.credits ?? "—")}</td><td class="mono center">${esc(c.semester ?? c.year ?? "—")}</td></tr>`).join("")}</tbody></table>`;
+      state.masterDepts = d.departments || [];
+      state.masterCourses = d.courses || [];
+      if (state.masterDept && !state.masterDepts.some((x) => (x.code || x.dept_code || "") === state.masterDept)) {
+        state.masterDept = "";
+      }
+      renderMasterDataView();
     } catch (err) { $("departments-grid").innerHTML = ""; renderDenied("courses-table-wrap", err); }
   }
 
   async function loadGrades() {
-    const q = new URLSearchParams();
-    if ($("grade-stu-filter").value.trim()) q.set("student_id", $("grade-stu-filter").value.trim());
-    if ($("grade-course-filter").value.trim()) q.set("course_code", $("grade-course-filter").value.trim());
+    const stuF = $("grade-stu-filter").value.trim().toLowerCase();
+    const courseF = $("grade-course-filter").value.trim().toLowerCase();
     try {
-      const d = await api("/api/grades" + (q.toString() ? "?" + q.toString() : ""));
-      const rows = (d.grades || d.items || []).map(normGrade);
+      const d = await api("/api/grades");
+      let rows = (d.grades || d.items || []).map(normGrade);
+      if (stuF) rows = rows.filter((g) => g.studentId.toLowerCase().includes(stuF) || g.name.toLowerCase().includes(stuF));
+      if (courseF) rows = rows.filter((g) => g.course.toLowerCase().includes(courseF));
       if (!rows.length) { $("grades-table-wrap").innerHTML = '<div class="empty-state">No grade records found.</div>'; return; }
+
+      const byStudent = new Map();
+      rows.forEach((g, idx) => {
+        g._idx = idx;
+        if (!byStudent.has(g.studentId)) byStudent.set(g.studentId, []);
+        byStudent.get(g.studentId).push(g);
+      });
+
+      const groups = Array.from(byStudent.entries()).sort(([a], [b]) => {
+        const na = Number(a), nb = Number(b);
+        if (!Number.isNaN(na) && !Number.isNaN(nb)) return na - nb;
+        return a.localeCompare(b, undefined, { numeric: true });
+      });
+
       $("grades-table-wrap").innerHTML = `
         <table class="ledger-table">
-          <thead><tr><th>Student</th><th>Course</th><th>Marks (0–100)</th><th class="center">Grade</th><th>Updated By</th><th>Action</th></tr></thead>
-          <tbody>${rows.map((g, i) => {
-            const pct = Math.max(0, Math.min(100, g.score)), t = scoreTone(pct);
-            return `<tr><td class="roll-cell">${esc(g.studentId)}<br><span class="muted" style="font-weight:400">${esc(g.name)}</span></td><td><strong class="mono">${esc(g.course)}</strong><br><span class="muted" style="font-size:.76rem">${esc(g.title)}</span></td><td><div class="marks-cell"><div class="marks-bar"><div class="marks-fill ${t}" style="width:${pct}%"></div></div><span class="marks-num">${pct.toFixed(1)}</span></div></td><td class="center"><span class="stamp stamp-${t}">${esc(g.letter)}</span></td><td class="mono muted">${esc(g.updatedBy)}</td><td><button type="button" class="btn btn-outline btn-xs" data-gr="${i}">Edit</button></td></tr>`;
+          <thead><tr><th style="width:120px">Roll No.</th><th>Courses (Marks · Grade · Updated)</th><th class="center" style="width:105px">Avg</th></tr></thead>
+          <tbody>${groups.map(([sid, items]) => {
+            items.sort((a, b) => a.course.localeCompare(b.course, undefined, { numeric: true }));
+            const avg = items.reduce((s, x) => s + x.score, 0) / items.length;
+            const at = scoreTone(avg);
+            const sname = items[0].name;
+            return `<tr>
+              <td class="roll-cell" style="vertical-align:top">
+                <div style="font-size:.95rem">${esc(sid)}</div>
+                ${sname ? `<div class="muted" style="font-weight:400;margin-top:2px">${esc(sname)}</div>` : ""}
+                <div class="mono-tiny muted" style="margin-top:4px">${items.length} ${items.length === 1 ? "COURSE" : "COURSES"}</div>
+              </td>
+              <td style="padding:6px 12px">
+                <div class="course-stack">${items.map((g) => {
+                  const pct = Math.max(0, Math.min(100, g.score)), t = scoreTone(pct);
+                  return `<div class="course-row">
+                    <div><strong class="mono">${esc(g.course)}</strong>${g.title ? `<div class="muted" style="font-size:.7rem">${esc(g.title)}</div>` : ""}</div>
+                    <div class="marks-cell"><div class="marks-bar"><div class="marks-fill ${t}" style="width:${pct}%"></div></div><span class="marks-num">${pct.toFixed(1)}</span></div>
+                    <div style="text-align:center"><span class="stamp stamp-${t}">${esc(g.letter)}</span></div>
+                    <div class="course-meta">${esc(g.updatedBy)}${g.updatedAt ? `<br><span>${esc(g.updatedAt)}</span>` : ""}</div>
+                    <div style="text-align:right"><button type="button" class="btn btn-outline btn-xs" data-gr="${g._idx}">Edit</button></div>
+                  </div>`;
+                }).join("")}</div>
+              </td>
+              <td class="center" style="vertical-align:top">
+                <div class="avg-num">${avg.toFixed(1)}</div>
+                <span class="stamp stamp-${at}">${esc(scoreLetter(avg))}</span>
+              </td>
+            </tr>`;
           }).join("")}</tbody>
         </table>`;
+
       $("grades-table-wrap").querySelectorAll("[data-gr]").forEach((b) => {
         const g = rows[Number(b.dataset.gr)];
         b.addEventListener("click", () => {
@@ -398,8 +510,14 @@
   async function saveGrade(e) {
     e.preventDefault();
     const errEl = $("grade-modal-err"); errEl.classList.add("hidden");
-    const sc = Number($("g-score").value);
-    const body = { id: $("g-id").value || undefined, student_id: $("g-stu-id").value, course_code: $("g-course-code").value, marks: sc, score: sc };
+    const rawScore = $("g-score").value.trim();
+    if (rawScore === "") {
+      errEl.textContent = "Enter marks between 0 and 100.";
+      errEl.classList.remove("hidden");
+      return;
+    }
+    const sc = Number(rawScore);
+    const body = { student_id: Number($("g-stu-id").value), course_code: $("g-course-code").value.trim(), marks: sc };
     try {
       await api("/api/grades", { method: SCHEMA.gradeMethod || "PUT", body });
       toast("Marks updated."); $("grade-modal").classList.add("hidden"); await loadGrades();
