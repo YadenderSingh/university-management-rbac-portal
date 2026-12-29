@@ -113,6 +113,14 @@ def init_db(force=False):
       course_code TEXT NOT NULL, marks REAL NOT NULL CHECK (marks BETWEEN 0 AND 100),
       updated_by TEXT NOT NULL, updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
+    CREATE TABLE IF NOT EXISTS sessions (
+      token TEXT PRIMARY KEY,
+      user_id INTEGER NOT NULL,
+      name TEXT NOT NULL,
+      email TEXT NOT NULL,
+      role TEXT NOT NULL,
+      expires REAL NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS audit_log (
       id INTEGER PRIMARY KEY AUTOINCREMENT, actor_role TEXT NOT NULL, actor TEXT NOT NULL DEFAULT '',
       action TEXT NOT NULL, allowed INTEGER NOT NULL, created_at TEXT NOT NULL
@@ -232,15 +240,18 @@ class Handler(BaseHTTPRequestHandler):
                 token = part.split("=", 1)[1]; break
         if not token:
             return None
-        with SESSIONS_LOCK:
-            sess = SESSIONS.get(token)
-        if not sess:
-            return None
-        if sess["expires"] < time.time():
-            with SESSIONS_LOCK:
-                SESSIONS.pop(token, None)
-            return None
-        return sess
+        conn = get_db()
+        try:
+            row = conn.execute("SELECT token,user_id,name,email,role,expires FROM sessions WHERE token=?", (token,)).fetchone()
+            if not row:
+                return None
+            if row["expires"] < time.time():
+                conn.execute("DELETE FROM sessions WHERE token=?", (token,))
+                conn.commit()
+                return None
+            return dict(row)
+        finally:
+            conn.close()
     def _require_auth(self):
         user = self._current_user()
         if not user:
@@ -504,9 +515,9 @@ class Handler(BaseHTTPRequestHandler):
                     conn.commit()
                     return self._send_json({"error": "Invalid email or password"}, 401)
                 token = secrets.token_urlsafe(32)
-                with SESSIONS_LOCK:
-                    SESSIONS[token] = {"user_id": row["id"], "name": row["name"], "email": row["email"],
-                                       "role": row["role"], "expires": time.time() + 8 * 3600}
+                expires = time.time() + 8 * 3600
+                conn.execute("INSERT OR REPLACE INTO sessions(token,user_id,name,email,role,expires) VALUES(?,?,?,?,?,?)",
+                             (token, row["id"], row["name"], row["email"], row["role"], expires))
                 perms = get_role_perms(conn, row["role"])
                 audit(conn, row["role"], row["email"], "LOGIN", True)
                 conn.commit()
@@ -523,8 +534,12 @@ class Handler(BaseHTTPRequestHandler):
                 if part.startswith("ums_session="):
                     token = part.split("=", 1)[1]
             if token:
-                with SESSIONS_LOCK:
-                    SESSIONS.pop(token, None)
+                conn = get_db()
+                try:
+                    conn.execute("DELETE FROM sessions WHERE token=?", (token,))
+                    conn.commit()
+                finally:
+                    conn.close()
             return self._send_json({"ok": True}, extra_headers={"Set-Cookie": "ums_session=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0"})
         user = self._require_auth()
         if not user:
