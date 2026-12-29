@@ -18,13 +18,21 @@
         <div class="crop bl" aria-hidden="true"></div><div class="crop br" aria-hidden="true"></div>
         <div class="poster-top">
           <svg class="seal-lg" viewBox="0 0 120 120" width="88" height="88" aria-label="UMS Seal">
+            <defs>
+              <path id="seal-top-arc" d="M 20.5,60 A 39.5,39.5 0 1,1 99.5,60" />
+              <path id="seal-bot-arc" d="M 16.5,60 A 43.5,43.5 0 0,0 103.5,60" />
+            </defs>
             <circle cx="60" cy="60" r="55" fill="#fbf7ee" stroke="#122033" stroke-width="2.5" />
-            <circle cx="60" cy="60" r="47" fill="none" stroke="#1f4ed8" stroke-width="1.2" stroke-dasharray="3 3" />
-            <circle cx="60" cy="60" r="36" fill="none" stroke="#122033" stroke-width="1.5" />
-            <text x="60" y="25" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="7" font-weight="700" letter-spacing="2" fill="#122033">REGISTRAR</text>
-            <text x="60" y="100" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="7" font-weight="700" letter-spacing="2" fill="#122033">EST · 2026</text>
-            <text x="60" y="67" text-anchor="middle" font-family="Fraunces, Georgia, serif" font-size="24" font-weight="800" fill="#122033">UMS</text>
-            <path d="M22 60 L28 60 M92 60 L98 60" stroke="#d9482b" stroke-width="2" />
+            <circle cx="60" cy="60" r="49" fill="none" stroke="#1f4ed8" stroke-width="1.2" stroke-dasharray="3 3" />
+            <circle cx="60" cy="60" r="34" fill="none" stroke="#122033" stroke-width="1.5" />
+            <text font-family="IBM Plex Mono, monospace" font-size="6.8" font-weight="700" letter-spacing="1.8" fill="#122033">
+              <textPath href="#seal-top-arc" startOffset="50%" text-anchor="middle">REGISTRAR</textPath>
+            </text>
+            <text font-family="IBM Plex Mono, monospace" font-size="6.8" font-weight="700" letter-spacing="1.6" fill="#122033">
+              <textPath href="#seal-bot-arc" startOffset="50%" text-anchor="middle">EST · 2026</textPath>
+            </text>
+            <text x="60" y="68" text-anchor="middle" font-family="Fraunces, Georgia, serif" font-size="23" font-weight="800" fill="#122033">UMS</text>
+            <path d="M15 60 L22 60 M98 60 L105 60" stroke="#d9482b" stroke-width="2" />
           </svg>
           <div class="poster-meta">
             <span class="mono-kicker">DOC. REF: UMS-REG-2026</span>
