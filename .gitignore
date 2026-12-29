@@ -3,5 +3,4 @@ __pycache__/
 ums.db
 *.db
 .env
-
-.ui_backup/
+.DS_Store
