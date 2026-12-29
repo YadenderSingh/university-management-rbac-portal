@@ -7,7 +7,11 @@
     gradeScoreKey: "marks", gradeMethod: "POST", gradeCourseKey: "course_code",
     gradeStudentKey: "student_id", rbacMethod: "POST", rbacUsesChanges: true, gpaScale: 10
   };
-  const state = { user: null, depts: [], page: 1, limit: 10, total: 0, breaches: 0, students: [], rbac: null, dirty: new Map() };
+  const state = {
+    user: null, perms: {}, canEditGrades: false, depts: [],
+    masterDepts: [], masterCourses: [], masterDept: "",
+    page: 1, limit: 10, total: 0, breaches: 0, students: [], rbac: null, dirty: new Map()
+  };
   const $ = (id) => document.getElementById(id);
   const esc = (v) => String(v ?? "").replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;").replaceAll('"',"&quot;").replaceAll("'","&#39;");
   const pad2 = (n) => String(Math.max(1, Number(n) || 1)).padStart(2, "0");
@@ -23,18 +27,100 @@
     toast._t = setTimeout(() => el.classList.add("hidden"), 5200);
   }
 
+  function setPerms(pObj) {
+    if (!pObj || typeof pObj !== "object" || Array.isArray(pObj)) return;
+    const out = {};
+    Object.entries(pObj).forEach(([k, v]) => { out[k] = Boolean(v); });
+    state.perms = out;
+  }
+
+  function hasPerm(code, fallback) {
+    if (Object.prototype.hasOwnProperty.call(state.perms, code)) return Boolean(state.perms[code]);
+    return Boolean(fallback);
+  }
+
+  const roleLower = () => String(state.user?.role || "").toLowerCase();
+  const isAdmin = () => roleLower() === "admin";
+  const isFaculty = () => roleLower() === "faculty";
+  const isStudent = () => roleLower() === "student";
+  const isGuest = () => roleLower() === "guest";
+
+  const canViewCatalog = () => hasPerm("READ_PUBLIC_CATALOG", true);
+  const canViewStudentsTab = () => !isGuest() && hasPerm("READ_STUDENT_PROFILES", !isGuest());
+  const canBrowseAllStudents = () => (isAdmin() || isFaculty()) && hasPerm("READ_STUDENT_PROFILES", true);
+  const canModifyStudents = () => isAdmin() && hasPerm("MODIFY_RBAC_PERMISSIONS", true);
+  const canViewGrades = () => !isGuest();
+  const canEditGradesPerm = () => hasPerm("UPDATE_GRADE_LEDGER", isAdmin() || isFaculty());
+  const canExportCsv = () => hasPerm("EXPORT_300_MASTER_RECORDS", isAdmin() || isFaculty());
+  const canViewRbac = () => isAdmin();
+  const canViewAudit = () => hasPerm("INSPECT_SECURITY_AUDIT_LOG", isAdmin());
+
+  function isTabAllowed(tab) {
+    if (tab === "dashboard") return true;
+    if (tab === "students") return canViewStudentsTab();
+    if (tab === "master-data") return canViewCatalog();
+    if (tab === "grades") return canViewGrades();
+    if (tab === "rbac") return canViewRbac();
+    if (tab === "audit") return canViewAudit();
+    return false;
+  }
+
+  function applyRoleChrome() {
+    const showExport = canExportCsv();
+    $("header-export-btn")?.classList.toggle("hidden", !showExport);
+    $("students-export-btn")?.classList.toggle("hidden", !showExport);
+    $("add-student-btn")?.classList.toggle("hidden", !canModifyStudents());
+
+    const stuTab = document.querySelector('.tab-btn[data-tab="students"]');
+    if (stuTab) {
+      stuTab.classList.toggle("hidden", !canViewStudentsTab());
+      stuTab.innerHTML = isStudent()
+        ? '<span class="tab-idx">02</span> My Record'
+        : '<span class="tab-idx">02</span> Students';
+    }
+    document.querySelector('.tab-btn[data-tab="master-data"]')?.classList.toggle("hidden", !canViewCatalog());
+    document.querySelector('.tab-btn[data-tab="grades"]')?.classList.toggle("hidden", !canViewGrades());
+    document.querySelector('.tab-btn[data-tab="rbac"]')?.classList.toggle("hidden", !canViewRbac());
+    document.querySelector('.tab-btn[data-tab="audit"]')?.classList.toggle("hidden", !canViewAudit());
+
+    const stuToolbar = document.querySelector("#tab-students .toolbar");
+    const stuPager = document.querySelector("#tab-students .pagination-bar");
+    const stuIdx = document.querySelector("#tab-students .section-index");
+    const stuTitle = document.querySelector("#tab-students .section-title");
+    if (stuToolbar) stuToolbar.classList.toggle("hidden", isStudent());
+    if (stuPager) stuPager.classList.toggle("hidden", isStudent());
+    if (stuIdx) stuIdx.textContent = isStudent() ? "02 / MY RECORD" : "02 / STUDENTS";
+    if (stuTitle) stuTitle.textContent = isStudent() ? "My Student Record" : "Master Student Directory";
+
+    $("grade-stu-filter")?.classList.toggle("hidden", isStudent());
+    $("breach-stamp-main")?.classList.toggle("hidden", !canViewAudit());
+    $("security-seal-box")?.closest(".ledger-card")?.classList.toggle("hidden", !canViewAudit());
+    $("security-seal-box")?.closest(".asym-grid")?.classList.toggle("single-col", !canViewAudit());
+    $("dashboard-rbac-ledger")?.closest(".ledger-card")?.classList.toggle("hidden", !canViewRbac());
+    updateTicker();
+  }
+
   function updateTicker(total, breaches) {
     if (typeof total === "number" && total > 0) state.total = total;
     if (typeof breaches === "number") state.breaches = breaches;
+    const pill = $("ticker-breach");
+    if (!canViewAudit()) {
+      const label = isStudent() ? "STUDENT PORTAL" : isGuest() ? "PUBLIC CATALOG" : "FACULTY PORTAL";
+      $("ticker-text").textContent = "UNIVERSITY MANAGEMENT SYSTEM · " + label;
+      pill.classList.add("hidden");
+      $("breach-stamp-main")?.classList.add("hidden");
+      return;
+    }
     const cnt = state.total > 0 ? state.total + " MASTER RECORDS" : "300 MASTER RECORDS";
     const bTxt = state.breaches === 0 ? "0 UNAUTHORIZED BREACHES" : state.breaches + " UNAUTHORIZED BREACHES";
     $("ticker-text").textContent = "SQLITE · " + cnt + " · RBAC ENFORCED · " + bTxt;
-    const pill = $("ticker-breach");
+    pill.classList.remove("hidden");
     pill.textContent = state.breaches === 0 ? "0 BREACHES" : state.breaches + " BREACHES";
     pill.className = "ticker-pill " + (state.breaches === 0 ? "ok" : "bad");
     ["breach-stamp-main", "audit-breach-stamp"].forEach((id) => {
       const el = $(id);
       if (!el) return;
+      el.classList.remove("hidden");
       el.textContent = id === "breach-stamp-main" ? bTxt : pill.textContent;
       el.className = "stamp " + (state.breaches === 0 ? "stamp-emerald" : "stamp-vermilion");
     });
@@ -82,10 +168,14 @@
   function normGrade(g) {
     const sc = Number(g.marks ?? g.score ?? g.percentage ?? 0);
     return {
-      id: g.id ?? g.grade_id ?? "", studentId: String(g.student_id ?? g.roll_no ?? ""),
+      id: g.id ?? g.grade_id ?? "",
+      studentId: String(g.student_id ?? g.roll_no ?? ""),
+      roll: String(g.roll_no ?? g.student_id ?? ""),
       name: g.student_name ?? g.full_name ?? g.name ?? "",
-      course: String(g.course_code ?? g.course ?? ""), title: g.course_title ?? g.title ?? "",
-      score: sc, letter: g.letter_grade ?? g.grade ?? scoreLetter(sc),
+      course: String(g.course_code ?? g.course ?? ""),
+      title: g.course_title ?? g.title ?? "",
+      score: sc,
+      letter: g.letter_grade ?? g.grade ?? scoreLetter(sc),
       updatedBy: g.updated_by ?? g.faculty ?? "—",
       updatedAt: g.updated_at ?? ""
     };
@@ -139,7 +229,6 @@
       </button>`).join("");
     grid.querySelectorAll(".demo-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
-        // SECURITY: email only, clear & focus password, show hint. NEVER auto-login.
         grid.querySelectorAll(".demo-btn").forEach((b) => b.classList.remove("selected"));
         btn.classList.add("selected");
         $("login-email").value = btn.dataset.email;
@@ -153,15 +242,40 @@
     });
   }
 
-  function showLogin() {
+  function resetSessionState() {
     state.user = null;
+    state.perms = {};
+    state.canEditGrades = false;
+    state.depts = [];
+    state.masterDepts = [];
+    state.masterCourses = [];
+    state.masterDept = "";
+    state.page = 1;
+    state.total = 0;
+    state.breaches = 0;
+    state.students = [];
+    state.rbac = null;
+    state.dirty.clear();
+    ["stu-search", "stu-dept-filter", "grade-stu-filter", "grade-course-filter", "audit-decision-filter", "audit-role-filter"].forEach((id) => {
+      const el = $(id);
+      if (el) el.value = "";
+    });
+    $("student-modal")?.classList.add("hidden");
+    $("grade-modal")?.classList.add("hidden");
+    $("global-toast")?.classList.add("hidden");
+  }
+
+  function showLogin() {
+    resetSessionState();
     $("app-view").classList.add("hidden");
     $("login-view").classList.remove("hidden");
     $("login-password").value = "";
   }
 
   function showApp(user) {
+    resetSessionState();
     state.user = user;
+    setPerms(user.perms);
     $("login-view").classList.add("hidden");
     $("app-view").classList.remove("hidden");
     $("role-stamp").textContent = user.role;
@@ -170,6 +284,7 @@
     $("user-email-label").textContent = user.email;
     $("ledger-role-tag").textContent = user.role;
     $("ledger-role-tag").className = "stamp " + roleCls(user.role);
+    applyRoleChrome();
     switchTab("dashboard");
   }
 
@@ -192,6 +307,7 @@
   }
 
   async function exportCsv() {
+    if (!canExportCsv()) return;
     try {
       const res = await fetch("/api/export.csv", { credentials: "same-origin" });
       if (!res.ok) {
@@ -207,6 +323,7 @@
   }
 
   async function switchTab(tab) {
+    if (!isTabAllowed(tab)) tab = "dashboard";
     document.querySelectorAll(".tab-btn").forEach((b) => {
       const on = b.dataset.tab === tab;
       b.classList.toggle("active", on); b.setAttribute("aria-selected", on ? "true" : "false");
@@ -221,6 +338,7 @@
   }
 
   async function loadDeptsCache() {
+    if (!canViewCatalog()) return;
     try {
       const d = await api("/api/master-data");
       state.depts = (d.departments || []).map((x) => ({ code: x.code || x.dept_code || "", name: x.name || x.title || x.code || "" }));
@@ -234,45 +352,80 @@
   async function loadDashboard() {
     try {
       const d = await api("/api/dashboard");
-      const st = d.stats || d;
-      const total = Number(st.students ?? d.total_students ?? 300);
-      const depts = Number(st.departments ?? d.total_departments ?? 5);
-      const courses = Number(st.courses ?? d.total_courses ?? 12);
-      const avgGpa = Number(st.avg_gpa ?? d.avg_gpa ?? 0);
-      const allowCnt = Number(st.allowed ?? st.allow_count ?? d.security_summary?.allow_count ?? 0);
-      const denyCnt = Number(st.denied ?? st.deny_count ?? d.security_summary?.deny_count ?? 0);
-      const breaches = Number(st.breaches ?? st.unauthorized_breaches ?? d.security_summary?.breach_count ?? 0);
-      updateTicker(total, breaches);
+      if (d.permissions) setPerms(d.permissions);
+      applyRoleChrome();
 
-      $("kpi-strip").innerHTML = [
-        ["I.", total, "Master Records", "SQLite student registry", "top-cobalt"],
-        ["II.", depts, "Departments", courses + " registered courses", "top-amber"],
-        ["III.", avgGpa ? avgGpa.toFixed(2) : "—", "Mean GPA", "Academic average", "top-emerald"],
-        ["IV.", breaches, "Unauthorized Breaches", denyCnt + " denied · " + allowCnt + " allowed", breaches === 0 ? "top-emerald" : "top-vermilion"]
-      ].map(([r, v, c, sub, t]) => `<article class="kpi-card ${t}"><span class="kpi-roman">${r}</span><div class="kpi-num">${esc(v)}</div><div class="kpi-caption">${esc(c)}</div><div class="kpi-sub">${esc(sub)}</div></article>`).join("");
+      const st = d.stats || {};
+      const depts = Number(st.departments ?? 5);
+      const courses = Number(st.courses ?? 12);
+      const total = Number(st.students ?? 0);
+      const avgGpa = st.avg_gpa !== null && st.avg_gpa !== undefined ? Number(st.avg_gpa) : 0;
+      const allowCnt = Number(st.allow_count ?? d.security_summary?.allow_count ?? 0);
+      const denyCnt = Number(st.deny_count ?? d.security_summary?.deny_count ?? 0);
+      const breaches = Number(st.unauthorized_breaches ?? d.security_summary?.breach_count ?? 0);
+      updateTicker(total || undefined, breaches);
 
-      const deptRows = d.department_breakdown || d.departments || [];
+      let kpis;
+      if (isStudent()) {
+        const prof = d.my_profile;
+        const gsum = d.my_grade_summary || {};
+        kpis = [
+          ["I.", prof ? prof.roll_no : "—", "My Record", prof ? (prof.dept_code + " · Year " + prof.year + " · GPA " + Number(prof.gpa).toFixed(2)) : "Profile access restricted", "top-cobalt"],
+          ["II.", gsum.course_count ?? 0, "Enrolled Courses", gsum.avg_marks !== null && gsum.avg_marks !== undefined ? ("Avg marks " + Number(gsum.avg_marks).toFixed(1)) : "No marks posted", "top-emerald"],
+          ["III.", depts, "Departments", courses + " registered courses", "top-amber"],
+        ];
+      } else if (isGuest()) {
+        kpis = [
+          ["I.", depts, "Departments", "Academic units", "top-cobalt"],
+          ["II.", courses, "Registered Courses", "Public catalog", "top-amber"],
+          ["III.", "Public", "Access Scope", "Catalog & aggregates only", "top-emerald"],
+        ];
+      } else {
+        kpis = [
+          ["I.", total, "Master Records", "SQLite student registry", "top-cobalt"],
+          ["II.", depts, "Departments", courses + " registered courses", "top-amber"],
+          ["III.", avgGpa ? avgGpa.toFixed(2) : "—", "Mean GPA", "Academic average", "top-emerald"],
+        ];
+        if (canViewAudit()) {
+          kpis.push(["IV.", breaches, "Unauthorized Breaches", denyCnt + " denied · " + allowCnt + " allowed", breaches === 0 ? "top-emerald" : "top-vermilion"]);
+        }
+      }
+      $("kpi-strip").classList.toggle("three-col", kpis.length === 3);
+      $("kpi-strip").innerHTML = kpis
+        .map(([r, v, c, sub, t]) => `<article class="kpi-card ${t}"><span class="kpi-roman">${r}</span><div class="kpi-num">${esc(v)}</div><div class="kpi-caption">${esc(c)}</div><div class="kpi-sub">${esc(sub)}</div></article>`)
+        .join("");
+
+      const deptRows = d.department_breakdown || [];
       if (Array.isArray(deptRows) && deptRows.length) {
-        const mx = Math.max(1, ...deptRows.map((x) => Number(x.count ?? x.students ?? 0)));
-        const cols = ["","emerald","amber","vermilion",""];
+        const mx = Math.max(1, ...deptRows.map((x) => Number(x.count ?? 0)));
+        const cols = ["", "emerald", "amber", "vermilion", ""];
         $("dept-bars").innerHTML = deptRows.map((x, i) => {
-          const n = Number(x.count ?? x.students ?? 0);
-          return `<div class="bar-row"><div class="bar-meta"><span>${esc(x.code || x.dept_code || x.name || "")}</span><strong>${esc(n)}</strong></div><div class="bar-track"><div class="bar-fill ${cols[i % 5]}" style="width:${Math.round(n / mx * 100)}%"></div></div></div>`;
+          const n = Number(x.count ?? 0);
+          return `<div class="bar-row"><div class="bar-meta"><span>${esc(x.code || "")}${x.name ? " — " + esc(x.name) : ""}</span><strong>${esc(n)}</strong></div><div class="bar-track"><div class="bar-fill ${cols[i % 5]}" style="width:${Math.round(n / mx * 100)}%"></div></div></div>`;
         }).join("");
-      } else $("dept-bars").innerHTML = `<div class="empty-state">${esc(depts)} departments · ${esc(courses)} courses active.</div>`;
+      } else {
+        $("dept-bars").innerHTML = `<div class="empty-state">${esc(depts)} departments · ${esc(courses)} courses active.</div>`;
+      }
 
-      $("security-seal-box").innerHTML = `
-        <div class="seal-row"><span>ALLOW EVENTS</span><strong style="color:var(--emerald)">${esc(allowCnt)}</strong></div>
-        <div class="seal-row"><span>DENY (401/403)</span><strong style="color:var(--vermilion)">${esc(denyCnt)}</strong></div>
-        <div class="seal-row"><span>PASSWORD HASH</span><span class="stamp stamp-ink">PBKDF2</span></div>
-        <div class="seal-row"><span>AUDIT STATUS</span><span class="stamp ${breaches === 0 ? "stamp-emerald" : "stamp-vermilion"} stamp-tilt">${breaches === 0 ? "0 BREACHES" : breaches + " BREACHES"}</span></div>`;
+      if (canViewAudit()) {
+        $("security-seal-box").innerHTML = `
+          <div class="seal-row"><span>ALLOW EVENTS</span><strong style="color:var(--emerald)">${esc(allowCnt)}</strong></div>
+          <div class="seal-row"><span>DENY (401/403)</span><strong style="color:var(--vermilion)">${esc(denyCnt)}</strong></div>
+          <div class="seal-row"><span>PASSWORD HASH</span><span class="stamp stamp-ink">PBKDF2</span></div>
+          <div class="seal-row"><span>AUDIT STATUS</span><span class="stamp ${breaches === 0 ? "stamp-emerald" : "stamp-vermilion"} stamp-tilt">${breaches === 0 ? "0 BREACHES" : breaches + " BREACHES"}</span></div>`;
+      } else {
+        $("security-seal-box").innerHTML = "";
+      }
 
-      const pObj = d.permissions || state.user?.perms || {};
-      const entries = Array.isArray(pObj) ? pObj.map((k) => typeof k === "string" ? [k, true] : [k.code || k.key, Boolean(k.allowed)]) : Object.entries(pObj);
-      $("dashboard-rbac-ledger").innerHTML = entries.length
-        ? `<table class="ledger-table"><thead><tr><th>Permission Code</th><th>Status</th></tr></thead><tbody>${entries.map(([k, v]) => `<tr><td class="roll-cell">${esc(k)}</td><td><span class="stamp ${v ? "stamp-emerald" : "stamp-vermilion"} stamp-tilt">${v ? "ALLOW" : "DENY"}</span></td></tr>`).join("")}</tbody></table>`
-        : `<div class="empty-state">Server enforces RBAC on every endpoint. Open <strong>05 RBAC Matrix</strong> (Admin) to edit live permissions.</div>`;
-      await loadDeptsCache();
+      if (canViewRbac()) {
+        const entries = Object.entries(d.permissions || state.perms || {});
+        $("dashboard-rbac-ledger").innerHTML = entries.length
+          ? `<table class="ledger-table"><thead><tr><th>Permission Code</th><th>Status</th></tr></thead><tbody>${entries.map(([k, v]) => `<tr><td class="roll-cell">${esc(k)}</td><td><span class="stamp ${v ? "stamp-emerald" : "stamp-vermilion"} stamp-tilt">${v ? "ALLOW" : "DENY"}</span></td></tr>`).join("")}</tbody></table>`
+          : `<div class="empty-state">Server enforces RBAC on every endpoint. Open <strong>05 RBAC Matrix</strong> to edit live permissions.</div>`;
+      } else {
+        $("dashboard-rbac-ledger").innerHTML = "";
+      }
+      if (canBrowseAllStudents() && !state.depts.length) await loadDeptsCache();
     } catch (err) {
       $("kpi-strip").innerHTML = ""; $("dept-bars").innerHTML = "";
       renderDenied("dashboard-rbac-ledger", err);
@@ -280,10 +433,16 @@
   }
 
   async function loadStudents() {
-    if (!state.depts.length) await loadDeptsCache();
+    applyRoleChrome();
+    const canModify = canModifyStudents();
+    const stuMode = isStudent();
+    if (!stuMode && !state.depts.length && canViewCatalog()) await loadDeptsCache();
+
     const q = new URLSearchParams({ page: String(state.page), limit: String(state.limit) });
-    if ($("stu-search").value.trim()) q.set("search", $("stu-search").value.trim());
-    if ($("stu-dept-filter").value) { q.set(SCHEMA.deptKey, $("stu-dept-filter").value); q.set("dept", $("stu-dept-filter").value); }
+    if (!stuMode) {
+      if ($("stu-search").value.trim()) q.set("search", $("stu-search").value.trim());
+      if ($("stu-dept-filter").value) q.set(SCHEMA.deptKey, $("stu-dept-filter").value);
+    }
     try {
       const d = await api("/api/students?" + q.toString());
       const rows = (d.students || d.items || []).map(normStu);
@@ -295,20 +454,26 @@
       $("pg-prev").disabled = state.page <= 1; $("pg-next").disabled = state.page >= pages;
       if (!rows.length) { $("students-table-wrap").innerHTML = '<div class="empty-state">No matching students found.</div>'; return; }
       const is10 = rows.some((r) => r.gpa > 4.2) || SCHEMA.gpaScale === 10;
+      const actionHead = canModify ? "<th>Actions</th>" : "";
       $("students-table-wrap").innerHTML = `
         <table class="ledger-table">
-          <thead><tr><th>Roll No.</th><th>Full Name</th><th>Email</th><th>Dept</th><th>Program</th><th class="center">Year</th><th>GPA</th><th>Actions</th></tr></thead>
+          <thead><tr><th>Roll No.</th><th>Full Name</th><th>Email</th><th>Dept</th><th>Program</th><th class="center">Year</th><th>GPA</th>${actionHead}</tr></thead>
           <tbody>${rows.map((s, i) => {
             const gCls = is10 ? (s.gpa >= 8.5 ? "high" : s.gpa >= 7 ? "mid" : s.gpa >= 5.5 ? "warn" : "low") : (s.gpa >= 3.4 ? "high" : s.gpa >= 2.6 ? "mid" : s.gpa >= 2 ? "warn" : "low");
-            return `<tr><td class="roll-cell">${esc(s.roll)}</td><td><strong>${esc(s.name)}</strong></td><td class="mono muted">${esc(s.email)}</td><td class="mono">${esc(s.dept)}</td><td>${esc(s.program || "—")}</td><td class="mono center">${esc(s.year)}</td><td><span class="gpa-pill"><span class="gpa-dot ${gCls}"></span>${s.gpa.toFixed(2)}</span></td><td><div class="btn-group"><button type="button" class="btn btn-outline btn-xs" data-ed="${i}">Edit</button><button type="button" class="btn btn-vermilion-outline btn-xs" data-dl="${esc(s.routeId)}" data-rl="${esc(s.roll)}">Del</button></div></td></tr>`;
+            const actionCell = canModify
+              ? `<td class="nowrap"><div class="btn-group"><button type="button" class="btn btn-outline btn-xs" data-ed="${i}">Edit</button><button type="button" class="btn btn-vermilion-outline btn-xs" data-dl="${esc(s.routeId)}" data-rl="${esc(s.roll)}">Del</button></div></td>`
+              : "";
+            return `<tr><td class="roll-cell">${esc(s.roll)}</td><td class="nowrap"><strong>${esc(s.name)}</strong></td><td class="mono muted nowrap">${esc(s.email)}</td><td class="mono nowrap">${esc(s.dept)}</td><td class="nowrap">${esc(s.program || "—")}</td><td class="mono center">${esc(s.year)}</td><td class="nowrap"><span class="gpa-pill"><span class="gpa-dot ${gCls}"></span>${s.gpa.toFixed(2)}</span></td>${actionCell}</tr>`;
           }).join("")}</tbody>
         </table>`;
-      $("students-table-wrap").querySelectorAll("[data-ed]").forEach((b) => b.addEventListener("click", () => openStuModal("edit", state.students[Number(b.dataset.ed)])));
-      $("students-table-wrap").querySelectorAll("[data-dl]").forEach((b) => b.addEventListener("click", async () => {
-        if (!confirm("Delete student " + b.dataset.rl + "?")) return;
-        try { await api("/api/students/" + encodeURIComponent(b.dataset.dl), { method: "DELETE" }); toast("Deleted " + b.dataset.rl); await loadStudents(); }
-        catch (err) { toast("Delete denied — " + err.message, "deny"); }
-      }));
+      if (canModify) {
+        $("students-table-wrap").querySelectorAll("[data-ed]").forEach((b) => b.addEventListener("click", () => openStuModal("edit", state.students[Number(b.dataset.ed)])));
+        $("students-table-wrap").querySelectorAll("[data-dl]").forEach((b) => b.addEventListener("click", async () => {
+          if (!confirm("Delete student " + b.dataset.rl + "?")) return;
+          try { await api("/api/students/" + encodeURIComponent(b.dataset.dl), { method: "DELETE" }); toast("Deleted " + b.dataset.rl); await loadStudents(); }
+          catch (err) { toast("Delete denied — " + err.message, "deny"); }
+        }));
+      }
     } catch (err) {
       $("sheet-counter").textContent = "SHEET -- / --"; $("students-range").textContent = "";
       renderDenied("students-table-wrap", err);
@@ -316,29 +481,42 @@
   }
 
   function openStuModal(mode, s = null) {
+    if (!canModifyStudents()) return;
     $("stu-mode").value = mode; $("stu-route-id").value = s ? s.routeId : "";
     $("student-modal-title").textContent = mode === "edit" ? ("Edit — " + s.roll) : "Add Student Record";
-    $("f-stu-name").value = s ? s.name : ""; $("f-stu-email").value = s ? s.email : "";
+    $("f-stu-name").value = s ? s.name : "";
+    $("f-stu-email").value = s ? s.email : "";
+    $("f-stu-email").disabled = mode === "edit";
     $("f-stu-dept").value = s ? s.dept : (state.depts[0]?.code || "CSE");
     $("f-stu-program").value = s ? (s.program || "B.E. " + s.dept) : "B.E. CSE";
-    $("f-stu-year").value = s ? s.year : 1; $("f-stu-gpa").value = s ? s.gpa.toFixed(2) : "8.00";
-    $("stu-modal-err").classList.add("hidden"); $("student-modal").classList.remove("hidden"); $("f-stu-name").focus();
+    $("f-stu-year").value = s ? s.year : 1;
+    $("f-stu-gpa").value = s ? s.gpa.toFixed(2) : "8.00";
+    $("stu-modal-err").classList.add("hidden");
+    $("student-modal").classList.remove("hidden");
+    $("f-stu-name").focus();
   }
 
   async function saveStudent(e) {
     e.preventDefault();
+    if (!canModifyStudents()) return;
     const errEl = $("stu-modal-err"); errEl.classList.add("hidden");
     const mode = $("stu-mode").value, rid = $("stu-route-id").value;
+    const fullName = $("f-stu-name").value.trim();
+    const email = $("f-stu-email").value.trim();
+    const year = Number($("f-stu-year").value);
+    const gpa = Number($("f-stu-gpa").value);
+    if (!fullName) { errEl.textContent = "Enter student full name."; errEl.classList.remove("hidden"); return; }
+    if (mode === "create" && !email.includes("@")) { errEl.textContent = "Enter a valid university email."; errEl.classList.remove("hidden"); return; }
+    if (!Number.isInteger(year) || year < 1 || year > 5) { errEl.textContent = "Year must be a whole number between 1 and 5."; errEl.classList.remove("hidden"); return; }
+    if (!Number.isFinite(gpa) || gpa < 0 || gpa > 10) { errEl.textContent = "GPA must be between 0 and 10."; errEl.classList.remove("hidden"); return; }
     const payload = {
-      full_name: $("f-stu-name").value.trim(),
-      email: $("f-stu-email").value.trim(),
-      [SCHEMA.deptKey]: $("f-stu-dept").value,
+      full_name: fullName,
       dept_code: $("f-stu-dept").value,
       program: $("f-stu-program").value.trim(),
-      year: Number($("f-stu-year").value),
-      semester: Number($("f-stu-year").value),
-      gpa: Number($("f-stu-gpa").value)
+      year,
+      gpa
     };
+    if (mode === "create") payload.email = email;
     try {
       if (mode === "create") { await api("/api/students", { method: "POST", body: payload }); toast("Student record added."); }
       else { await api("/api/students/" + encodeURIComponent(rid), { method: "PUT", body: payload }); toast("Student record updated."); }
@@ -353,13 +531,17 @@
     const filtered = active
       ? courses.filter((c) => (c.dept_code || c.department_code || "") === active)
       : courses;
+    const allowJump = canBrowseAllStudents();
 
     $("departments-grid").innerHTML = depts.map((x) => {
       const code = x.code || x.dept_code || "";
       const name = x.name || x.title || code;
-      const cCnt = x.course_count ?? x.courses ?? courses.filter((c) => (c.dept_code || c.department_code || "") === code).length;
-      const sCnt = x.student_count ?? x.students ?? "—";
+      const cCnt = x.course_count ?? courses.filter((c) => (c.dept_code || c.department_code || "") === code).length;
+      const sCnt = x.student_count ?? "—";
       const isActive = active === code;
+      const jumpBtn = allowJump
+        ? `<div class="dept-card-actions"><button type="button" class="btn btn-outline btn-xs" data-view-stu="${esc(code)}">View Students →</button></div>`
+        : "";
       return `<article class="dept-card${isActive ? " active" : ""}" role="button" tabindex="0" aria-pressed="${isActive ? "true" : "false"}" aria-label="Filter courses for ${esc(name)}" data-dept-card="${esc(code)}">
           <div class="dept-card-top">
             <span class="stamp stamp-cobalt">${esc(code)}</span>
@@ -369,9 +551,7 @@
           <div class="dept-meta">HOD: ${esc(x.head_name || x.head || "—")}</div>
           <div class="dept-meta">${esc(x.building || x.location || "Main Campus")}</div>
           <div class="dept-stats"><span>${esc(cCnt)} ${Number(cCnt) === 1 ? "COURSE" : "COURSES"}</span><span>${esc(sCnt)} ${Number(sCnt) === 1 ? "STUDENT" : "STUDENTS"}</span></div>
-          <div class="dept-card-actions">
-            <button type="button" class="btn btn-outline btn-xs" data-view-stu="${esc(code)}">View Students →</button>
-          </div>
+          ${jumpBtn}
         </article>`;
     }).join("");
 
@@ -380,7 +560,7 @@
     const bar = active ? `<div class="dept-filter-bar">
         <span class="mono-tiny">Filtered: <strong>${esc(active)}</strong>${activeDeptObj ? " — " + esc(activeDeptObj.name || activeDeptObj.title || "") : ""}</span>
         <div class="btn-group">
-          <button type="button" class="btn btn-cobalt btn-xs" data-view-stu="${esc(active)}">View Students →</button>
+          ${allowJump ? `<button type="button" class="btn btn-cobalt btn-xs" data-view-stu="${esc(active)}">View Students →</button>` : ""}
           <button type="button" class="btn btn-outline btn-xs" id="md-clear-dept">Show All</button>
         </div>
       </div>` : "";
@@ -394,6 +574,7 @@
       renderMasterDataView();
     };
     const jumpToStudents = async (code) => {
+      if (!canBrowseAllStudents()) return;
       if (!state.depts.length) {
         state.depts = depts.map((x) => ({ code: x.code || x.dept_code || "", name: x.name || x.title || x.code || "" }));
       }
@@ -414,9 +595,11 @@
         if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggleDept(card.dataset.deptCard); }
       });
     });
-    document.querySelectorAll("#tab-master-data [data-view-stu]").forEach((btn) => {
-      btn.addEventListener("click", (e) => { e.stopPropagation(); jumpToStudents(btn.dataset.viewStu); });
-    });
+    if (allowJump) {
+      document.querySelectorAll("#tab-master-data [data-view-stu]").forEach((btn) => {
+        btn.addEventListener("click", (e) => { e.stopPropagation(); jumpToStudents(btn.dataset.viewStu); });
+      });
+    }
     const clr = $("md-clear-dept");
     if (clr) clr.addEventListener("click", () => { state.masterDept = ""; renderMasterDataView(); });
   }
@@ -434,53 +617,18 @@
   }
 
   async function loadGrades() {
-    const stuF = $("grade-stu-filter").value.trim().toLowerCase();
+    applyRoleChrome();
+    const stuF = isStudent() ? "" : $("grade-stu-filter").value.trim().toLowerCase();
     const courseF = $("grade-course-filter").value.trim().toLowerCase();
     try {
       const d = await api("/api/grades");
-      const allRows = (d.grades || d.items || []).map(normGrade);
-      const canEdit = d.can_edit !== undefined
-        ? Boolean(d.can_edit)
-        : ["admin", "faculty"].includes(String(state.user?.role || "").toLowerCase());
+      const canEdit = d.can_edit !== undefined ? Boolean(d.can_edit) : canEditGradesPerm();
+      state.canEditGrades = canEdit;
 
-      let rows = allRows.slice();
-      if (stuF) rows = rows.filter((g) => g.studentId.toLowerCase().includes(stuF) || g.name.toLowerCase().includes(stuF));
-      if (courseF) rows = rows.filter((g) => g.course.toLowerCase().includes(courseF));
-
-      const roBar = !canEdit ? `<div class="readonly-bar">
-        <div class="readonly-bar-info">
-          <span class="stamp stamp-amber">READ-ONLY</span>
-          <span>Your <strong>${esc(state.user?.role || "role")}</strong> account lacks <code>UPDATE_GRADE_LEDGER</code>. Edit buttons are locked.</span>
-        </div>
-        <button type="button" class="btn btn-vermilion-outline btn-xs" id="probe-grade-403"${allRows.length ? "" : " disabled"}>Test 403 DENY</button>
-      </div>` : "";
-
-      const wireProbe = () => {
-        const probeBtn = $("probe-grade-403");
-        if (!probeBtn || !allRows.length) return;
-        const sample = allRows[0];
-        probeBtn.addEventListener("click", async () => {
-          probeBtn.disabled = true;
-          try {
-            await api("/api/grades", {
-              method: SCHEMA.gradeMethod || "POST",
-              body: { student_id: Number(sample.studentId), course_code: sample.course, marks: sample.score }
-            });
-            toast("UPDATE_GRADE_LEDGER is now permitted — reloading ledger.", "info");
-            await loadGrades();
-          } catch (err) {
-            toast("RBAC Demo — HTTP " + (err.status || 403) + ": " + err.message + " (logged as DENY in 06 Audit Log).", "deny");
-          } finally {
-            if (document.body.contains(probeBtn)) probeBtn.disabled = false;
-          }
-        });
-      };
-
-      if (!rows.length) {
-        $("grades-table-wrap").innerHTML = roBar + '<div class="empty-state">No grade records found.</div>';
-        wireProbe();
-        return;
-      }
+      let rows = (d.grades || d.items || []).map(normGrade);
+      if (stuF) rows = rows.filter((g) => g.studentId.toLowerCase().includes(stuF) || g.roll.toLowerCase().includes(stuF) || g.name.toLowerCase().includes(stuF));
+      if (courseF) rows = rows.filter((g) => g.course.toLowerCase().includes(courseF) || g.title.toLowerCase().includes(courseF));
+      if (!rows.length) { $("grades-table-wrap").innerHTML = '<div class="empty-state">No grade records found.</div>'; return; }
 
       const byStudent = new Map();
       rows.forEach((g, idx) => {
@@ -495,32 +643,32 @@
         return a.localeCompare(b, undefined, { numeric: true });
       });
 
-      $("grades-table-wrap").innerHTML = roBar + `
+      $("grades-table-wrap").innerHTML = `
         <table class="ledger-table">
-          <thead><tr><th style="width:120px">Roll No.</th><th>Courses (Marks · Grade · Updated)</th><th class="center" style="width:105px">Avg</th></tr></thead>
-          <tbody>${groups.map(([sid, items]) => {
+          <thead><tr><th style="width:140px">Roll No.</th><th>Courses (Marks · Grade · Updated)</th><th class="center" style="width:105px">Avg</th></tr></thead>
+          <tbody>${groups.map(([, items]) => {
             items.sort((a, b) => a.course.localeCompare(b.course, undefined, { numeric: true }));
             const avg = items.reduce((s, x) => s + x.score, 0) / items.length;
             const at = scoreTone(avg);
             const sname = items[0].name;
             return `<tr>
               <td class="roll-cell" style="vertical-align:top">
-                <div style="font-size:.95rem">${esc(sid)}</div>
+                <div style="font-size:.92rem">${esc(items[0].roll)}</div>
                 ${sname ? `<div class="muted" style="font-weight:400;margin-top:2px">${esc(sname)}</div>` : ""}
                 <div class="mono-tiny muted" style="margin-top:4px">${items.length} ${items.length === 1 ? "COURSE" : "COURSES"}</div>
               </td>
               <td style="padding:6px 12px">
                 <div class="course-stack">${items.map((g) => {
                   const pct = Math.max(0, Math.min(100, g.score)), t = scoreTone(pct);
-                  const actionBtn = canEdit
-                    ? `<button type="button" class="btn btn-outline btn-xs" data-gr="${g._idx}">Edit</button>`
-                    : `<button type="button" class="btn btn-outline btn-xs" disabled title="Read-only: missing UPDATE_GRADE_LEDGER">Read-Only</button>`;
-                  return `<div class="course-row">
+                  const editCell = canEdit
+                    ? `<div style="text-align:right"><button type="button" class="btn btn-outline btn-xs" data-gr="${g._idx}">Edit</button></div>`
+                    : "";
+                  return `<div class="course-row${canEdit ? "" : " no-action"}">
                     <div><strong class="mono">${esc(g.course)}</strong>${g.title ? `<div class="muted" style="font-size:.7rem">${esc(g.title)}</div>` : ""}</div>
                     <div class="marks-cell"><div class="marks-bar"><div class="marks-fill ${t}" style="width:${pct}%"></div></div><span class="marks-num">${pct.toFixed(1)}</span></div>
                     <div style="text-align:center"><span class="stamp stamp-${t}">${esc(g.letter)}</span></div>
                     <div class="course-meta">${esc(g.updatedBy)}${g.updatedAt ? `<br><span>${esc(g.updatedAt)}</span>` : ""}</div>
-                    <div style="text-align:right">${actionBtn}</div>
+                    ${editCell}
                   </div>`;
                 }).join("")}</div>
               </td>
@@ -532,16 +680,17 @@
           }).join("")}</tbody>
         </table>`;
 
-      wireProbe();
-      $("grades-table-wrap").querySelectorAll("[data-gr]").forEach((b) => {
-        const g = rows[Number(b.dataset.gr)];
-        b.addEventListener("click", () => {
-          $("g-id").value = g.id; $("g-stu-id").value = g.studentId; $("g-course-code").value = g.course;
-          $("g-summary").textContent = g.studentId + " · " + g.course + (g.title ? " — " + g.title : "");
-          $("g-score").value = g.score; $("grade-modal-err").classList.add("hidden");
-          previewGrade(g.score); $("grade-modal").classList.remove("hidden"); $("g-score").focus();
+      if (canEdit) {
+        $("grades-table-wrap").querySelectorAll("[data-gr]").forEach((b) => {
+          const g = rows[Number(b.dataset.gr)];
+          b.addEventListener("click", () => {
+            $("g-id").value = g.id; $("g-stu-id").value = g.studentId; $("g-course-code").value = g.course;
+            $("g-summary").textContent = g.roll + (g.name ? " (" + g.name + ")" : "") + " · " + g.course + (g.title ? " — " + g.title : "");
+            $("g-score").value = g.score; $("grade-modal-err").classList.add("hidden");
+            previewGrade(g.score); $("grade-modal").classList.remove("hidden"); $("g-score").focus();
+          });
         });
-      });
+      }
     } catch (err) { renderDenied("grades-table-wrap", err); }
   }
 
@@ -552,24 +701,20 @@
 
   async function saveGrade(e) {
     e.preventDefault();
+    if (!state.canEditGrades) return;
     const errEl = $("grade-modal-err"); errEl.classList.add("hidden");
     const rawScore = $("g-score").value.trim();
-    if (rawScore === "") {
+    const sc = Number(rawScore);
+    if (rawScore === "" || !Number.isFinite(sc) || sc < 0 || sc > 100) {
       errEl.textContent = "Enter marks between 0 and 100.";
       errEl.classList.remove("hidden");
       return;
     }
-    const sc = Number(rawScore);
     const body = { student_id: Number($("g-stu-id").value), course_code: $("g-course-code").value.trim(), marks: sc };
     try {
-      await api("/api/grades", { method: SCHEMA.gradeMethod || "PUT", body });
+      await api("/api/grades", { method: SCHEMA.gradeMethod || "POST", body });
       toast("Marks updated."); $("grade-modal").classList.add("hidden"); await loadGrades();
     } catch (err) {
-      if (err.status === 405) {
-        const alt = SCHEMA.gradeMethod === "PUT" ? "POST" : "PUT";
-        try { await api("/api/grades", { method: alt, body }); toast("Marks updated."); $("grade-modal").classList.add("hidden"); await loadGrades(); return; }
-        catch (err2) { errEl.textContent = "HTTP " + err2.status + " — " + err2.message; errEl.classList.remove("hidden"); return; }
-      }
       errEl.textContent = "HTTP " + (err.status || 403) + " — " + err.message; errEl.classList.remove("hidden");
     }
   }
@@ -608,13 +753,12 @@
     const changes = Array.from(state.dirty.values());
     $("rbac-save-btn").disabled = true;
     try {
-      await api("/api/rbac", { method: "POST", body: { changes } });
-      toast("Saved " + changes.length + " RBAC change(s).", "allow"); await loadRbac();
+      const res = await api("/api/rbac", { method: "POST", body: { changes } });
+      if (res.permissions) setPerms(res.permissions);
+      applyRoleChrome();
+      toast("Saved " + changes.length + " RBAC change(s).", "allow");
+      await loadRbac();
     } catch (err) {
-      if (err.status === 405 || err.status === 400) {
-        try { await api("/api/rbac", { method: "PUT", body: { permissions: changes, changes } }); toast("Saved " + changes.length + " RBAC change(s).", "allow"); await loadRbac(); return; }
-        catch (err2) { toast("RBAC save blocked — " + err2.message, "deny"); return; }
-      }
       toast("RBAC save blocked — " + err.message, "deny");
     } finally { $("rbac-save-btn").disabled = false; }
   }
@@ -637,7 +781,7 @@
           <thead><tr><th>Ref</th><th>Time</th><th>Actor</th><th>Role</th><th>Action</th><th>Decision</th></tr></thead>
           <tbody>${rows.map((e, i) => {
             const ok = isAllow(e), r = e.role || e.actor_role || "—";
-            return `<tr class="${ok ? "audit-row-allow" : "audit-row-deny"}"><td class="mono">#${esc(e.id ?? (i + 1))}</td><td class="mono" style="font-size:.72rem;white-space:nowrap">${esc(e.created_at || e.timestamp || "")}</td><td class="mono" style="font-size:.74rem">${esc(e.email || e.actor_email || e.user_email || "anonymous")}</td><td><span class="stamp ${roleCls(r)}">${esc(r)}</span></td><td class="mono" style="font-size:.74rem">${esc(e.action || e.permission_code || e.path || "")}</td><td><span class="stamp ${ok ? "stamp-emerald" : "stamp-vermilion"} stamp-tilt">${ok ? "ALLOW" : "DENY"}</span></td></tr>`;
+            return `<tr class="${ok ? "audit-row-allow" : "audit-row-deny"}"><td class="mono">#${esc(e.id ?? (i + 1))}</td><td class="mono" style="font-size:.72rem;white-space:nowrap">${esc(e.created_at || e.timestamp || "")}</td><td class="mono" style="font-size:.74rem">${esc(e.actor || e.email || e.actor_email || "anonymous")}</td><td><span class="stamp ${roleCls(r)}">${esc(r)}</span></td><td class="mono" style="font-size:.74rem">${esc(e.action || e.permission_code || e.path || "")}</td><td><span class="stamp ${ok ? "stamp-emerald" : "stamp-vermilion"} stamp-tilt">${ok ? "ALLOW" : "DENY"}</span></td></tr>`;
           }).join("")}</tbody>
         </table>`;
     } catch (err) { $("audit-summary-pills").innerHTML = ""; renderDenied("audit-table-wrap", err); }
@@ -651,6 +795,7 @@
     document.querySelectorAll(".tab-btn").forEach((b) => b.addEventListener("click", () => switchTab(b.dataset.tab)));
     $("dash-refresh-btn").addEventListener("click", loadDashboard);
     $("stu-apply-btn").addEventListener("click", () => { state.page = 1; loadStudents(); });
+    $("stu-dept-filter").addEventListener("change", () => { state.page = 1; loadStudents(); });
     $("stu-clear-btn").addEventListener("click", () => { $("stu-search").value = ""; $("stu-dept-filter").value = ""; state.page = 1; loadStudents(); });
     $("stu-search").addEventListener("keydown", (e) => { if (e.key === "Enter") { state.page = 1; loadStudents(); } });
     $("pg-prev").addEventListener("click", () => { state.page = Math.max(1, state.page - 1); loadStudents(); });
@@ -659,12 +804,16 @@
     $("student-form").addEventListener("submit", saveStudent);
     $("stu-modal-close").addEventListener("click", () => $("student-modal").classList.add("hidden"));
     $("stu-modal-cancel").addEventListener("click", () => $("student-modal").classList.add("hidden"));
+    $("student-modal").addEventListener("click", (e) => { if (e.target === $("student-modal")) $("student-modal").classList.add("hidden"); });
     $("grade-apply-btn").addEventListener("click", loadGrades);
+    $("grade-stu-filter").addEventListener("keydown", (e) => { if (e.key === "Enter") loadGrades(); });
+    $("grade-course-filter").addEventListener("keydown", (e) => { if (e.key === "Enter") loadGrades(); });
     $("grade-clear-btn").addEventListener("click", () => { $("grade-stu-filter").value = ""; $("grade-course-filter").value = ""; loadGrades(); });
     $("grade-form").addEventListener("submit", saveGrade);
     $("g-score").addEventListener("input", (e) => previewGrade(e.target.value));
     $("grade-modal-close").addEventListener("click", () => $("grade-modal").classList.add("hidden"));
     $("grade-modal-cancel").addEventListener("click", () => $("grade-modal").classList.add("hidden"));
+    $("grade-modal").addEventListener("click", (e) => { if (e.target === $("grade-modal")) $("grade-modal").classList.add("hidden"); });
     $("rbac-refresh-btn").addEventListener("click", loadRbac);
     $("rbac-save-btn").addEventListener("click", saveRbac);
     $("audit-refresh-btn").addEventListener("click", loadAudit);

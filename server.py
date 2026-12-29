@@ -65,6 +65,15 @@ def has_perm(conn, role, code):
     ).fetchone()
     return bool(row and row["allowed"])
 
+def get_role_perms(conn, role):
+    rows = conn.execute(
+        "SELECT p.code, rp.allowed FROM role_permissions rp "
+        "JOIN roles r ON r.id=rp.role_id JOIN permissions p ON p.id=rp.permission_id "
+        "WHERE r.name=?",
+        (role,),
+    ).fetchall()
+    return {r["code"]: bool(r["allowed"]) for r in rows}
+
 def init_db(force=False):
     if force and DB_PATH.exists():
         DB_PATH.unlink()
@@ -169,7 +178,7 @@ def init_db(force=False):
     conn.close()
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "UMSWebsite/2.0"
+    server_version = "UMSWebsite/2.1"
     def log_message(self, fmt, *args):
         pass
     def _send_json(self, data, status=200, extra_headers=None):
@@ -254,35 +263,84 @@ class Handler(BaseHTTPRequestHandler):
             user = self._current_user()
             if not user:
                 return self._send_json({"authenticated": False})
-            return self._send_json({"authenticated": True, "name": user["name"], "email": user["email"], "role": user["role"]})
+            conn = get_db()
+            try:
+                perms = get_role_perms(conn, user["role"])
+            finally:
+                conn.close()
+            return self._send_json({"authenticated": True, "name": user["name"], "email": user["email"], "role": user["role"], "permissions": perms})
         if path == "/api/dashboard":
             user = self._require_auth()
             if not user:
                 return
             conn = get_db()
             try:
+                perms = get_role_perms(conn, user["role"])
                 stats = {
-                    "students": conn.execute("SELECT COUNT(*) c FROM students").fetchone()["c"],
                     "courses": conn.execute("SELECT COUNT(*) c FROM courses").fetchone()["c"],
                     "departments": conn.execute("SELECT COUNT(*) c FROM departments").fetchone()["c"],
-                    "grades": conn.execute("SELECT COUNT(*) c FROM grades").fetchone()["c"],
-                    "unauthorized_breaches": 0,
                 }
-                rows = conn.execute("""
-                    SELECT r.name AS role, p.code AS code, p.description AS description, p.scope AS scope, rp.allowed AS allowed
-                    FROM role_permissions rp JOIN roles r ON r.id=rp.role_id JOIN permissions p ON p.id=rp.permission_id
-                    ORDER BY r.id, p.id
-                """).fetchall()
-                return self._send_json({"stats": stats, "matrix": [dict(r) for r in rows], "role": user["role"]})
+                dept_breakdown = [dict(r) for r in conn.execute(
+                    "SELECT d.code, d.name, COUNT(s.student_id) AS count "
+                    "FROM departments d LEFT JOIN students s ON s.department_id=d.id "
+                    "GROUP BY d.id ORDER BY d.code"
+                )]
+                payload = {
+                    "role": user["role"],
+                    "permissions": perms,
+                    "stats": stats,
+                    "department_breakdown": dept_breakdown,
+                }
+                if user["role"] in ("Admin", "Faculty"):
+                    stats["students"] = conn.execute("SELECT COUNT(*) c FROM students").fetchone()["c"]
+                    stats["grades"] = conn.execute("SELECT COUNT(*) c FROM grades").fetchone()["c"]
+                    avg_row = conn.execute("SELECT ROUND(AVG(gpa), 2) AS avg_gpa FROM students").fetchone()
+                    stats["avg_gpa"] = avg_row["avg_gpa"] if avg_row and avg_row["avg_gpa"] is not None else None
+                if user["role"] == "Student":
+                    if perms.get("READ_STUDENT_PROFILES"):
+                        prof = conn.execute(
+                            "SELECT s.roll_no, s.full_name, s.email, s.program, s.year, s.gpa, s.status, d.code AS dept_code "
+                            "FROM students s JOIN departments d ON d.id=s.department_id WHERE LOWER(s.email)=LOWER(?)",
+                            (user["email"],),
+                        ).fetchone()
+                        payload["my_profile"] = dict(prof) if prof else None
+                    gsum = conn.execute(
+                        "SELECT COUNT(*) AS course_count, ROUND(AVG(g.marks), 1) AS avg_marks "
+                        "FROM grades g JOIN students s ON s.student_id=g.student_id WHERE LOWER(s.email)=LOWER(?)",
+                        (user["email"],),
+                    ).fetchone()
+                    payload["my_grade_summary"] = dict(gsum) if gsum else {"course_count": 0, "avg_marks": None}
+                if perms.get("INSPECT_SECURITY_AUDIT_LOG"):
+                    allow_cnt = conn.execute("SELECT COUNT(*) c FROM audit_log WHERE allowed=1").fetchone()["c"]
+                    deny_cnt = conn.execute("SELECT COUNT(*) c FROM audit_log WHERE allowed=0").fetchone()["c"]
+                    stats["allow_count"] = allow_cnt
+                    stats["deny_count"] = deny_cnt
+                    stats["unauthorized_breaches"] = 0
+                    payload["security_summary"] = {"allow_count": allow_cnt, "deny_count": deny_cnt, "breach_count": 0}
+                if user["role"] == "Admin":
+                    rows = conn.execute("""
+                        SELECT r.name AS role, p.code AS code, p.description AS description, p.scope AS scope, rp.allowed AS allowed
+                        FROM role_permissions rp JOIN roles r ON r.id=rp.role_id JOIN permissions p ON p.id=rp.permission_id
+                        ORDER BY r.id, p.id
+                    """).fetchall()
+                    payload["matrix"] = [dict(r) for r in rows]
+                return self._send_json(payload)
             finally:
                 conn.close()
         if path == "/api/students":
             user = self._require_auth()
             if not user:
                 return
-            q = (qs.get("q", [""])[0] or "").strip()
-            page = max(1, int(qs.get("page", ["1"])[0] or "1"))
-            limit = min(50, max(1, int(qs.get("limit", ["10"])[0] or "10")))
+            q = (qs.get("q", [""])[0] or qs.get("search", [""])[0] or "").strip()
+            dept = (qs.get("dept_code", [""])[0] or qs.get("dept", [""])[0] or "").strip()
+            try:
+                page = max(1, int(qs.get("page", ["1"])[0] or "1"))
+            except (TypeError, ValueError):
+                page = 1
+            try:
+                limit = min(50, max(1, int(qs.get("limit", ["10"])[0] or "10")))
+            except (TypeError, ValueError):
+                limit = 10
             conn = get_db()
             try:
                 if not has_perm(conn, user["role"], "READ_STUDENT_PROFILES"):
@@ -297,10 +355,14 @@ class Handler(BaseHTTPRequestHandler):
                 if user["role"] == "Student":
                     where.append("LOWER(s.email) = LOWER(?)")
                     params.append(user["email"])
-                if q:
-                    where.append("(LOWER(s.full_name) LIKE ? OR LOWER(s.email) LIKE ? OR LOWER(s.program) LIKE ? OR LOWER(s.roll_no) LIKE ?)")
-                    like = f"%{q.lower()}%"
-                    params.extend([like, like, like, like])
+                else:
+                    if dept:
+                        where.append("UPPER(d.code) = UPPER(?)")
+                        params.append(dept)
+                    if q:
+                        where.append("(LOWER(s.full_name) LIKE ? OR LOWER(s.email) LIKE ? OR LOWER(s.program) LIKE ? OR LOWER(s.roll_no) LIKE ?)")
+                        like = f"%{q.lower()}%"
+                        params.extend([like, like, like, like])
                 if where:
                     base += " WHERE " + " AND ".join(where)
                 total = conn.execute("SELECT COUNT(*) c FROM (" + base + ")", params).fetchone()["c"]
@@ -326,23 +388,11 @@ class Handler(BaseHTTPRequestHandler):
                 for c in courses:
                     dc = c.get("dept_code", "")
                     course_counts[dc] = course_counts.get(dc, 0) + 1
-                stu_cols = {r[1] for r in conn.execute("PRAGMA table_info(students)")}
-                if "department_id" in stu_cols:
-                    stu_counts = {r["code"]: r["cnt"] for r in conn.execute(
-                        "SELECT d.code, COUNT(s.student_id) AS cnt FROM departments d LEFT JOIN students s ON s.department_id=d.id GROUP BY d.id"
-                    )}
-                elif "dept_code" in stu_cols:
-                    stu_counts = {r["dept_code"]: r["cnt"] for r in conn.execute(
-                        "SELECT dept_code, COUNT(*) AS cnt FROM students GROUP BY dept_code"
-                    )}
-                elif "department_code" in stu_cols:
-                    stu_counts = {r["department_code"]: r["cnt"] for r in conn.execute(
-                        "SELECT department_code, COUNT(*) AS cnt FROM students GROUP BY department_code"
-                    )}
-                else:
-                    stu_counts = {}
+                stu_counts = {r["code"]: r["cnt"] for r in conn.execute(
+                    "SELECT d.code, COUNT(s.student_id) AS cnt FROM departments d LEFT JOIN students s ON s.department_id=d.id GROUP BY d.id"
+                )}
                 for dept in depts:
-                    dc = dept.get("code") or dept.get("dept_code") or ""
+                    dc = dept.get("code", "")
                     dept["course_count"] = course_counts.get(dc, 0)
                     dept["student_count"] = stu_counts.get(dc, 0)
                 return self._send_json({"departments": depts, "courses": courses})
@@ -361,12 +411,16 @@ class Handler(BaseHTTPRequestHandler):
                 audit(conn, user["role"], user["email"], "VIEW_GRADE_LEDGER", True)
                 conn.commit()
                 can_edit = has_perm(conn, user["role"], "UPDATE_GRADE_LEDGER")
+                base_sql = (
+                    "SELECT g.grade_id, g.student_id, s.roll_no, s.full_name, g.course_code, "
+                    "COALESCE(c.title, '') AS course_title, g.marks, g.updated_by, g.updated_at "
+                    "FROM grades g JOIN students s ON s.student_id=g.student_id "
+                    "LEFT JOIN courses c ON c.code=g.course_code"
+                )
                 if user["role"] == "Student":
-                    rows = conn.execute("""SELECT g.grade_id,g.student_id,g.course_code,g.marks,g.updated_by,g.updated_at
-                                           FROM grades g JOIN students s ON s.student_id=g.student_id WHERE LOWER(s.email)=LOWER(?)""",
-                                        (user["email"],)).fetchall()
+                    rows = conn.execute(base_sql + " WHERE LOWER(s.email)=LOWER(?) ORDER BY g.course_code ASC", (user["email"],)).fetchall()
                 else:
-                    rows = conn.execute("SELECT grade_id,student_id,course_code,marks,updated_by,updated_at FROM grades ORDER BY student_id ASC, course_code ASC LIMIT 100").fetchall()
+                    rows = conn.execute(base_sql + " ORDER BY g.student_id ASC, g.course_code ASC LIMIT 500").fetchall()
                 return self._send_json({"grades": [dict(r) for r in rows], "can_edit": can_edit})
             finally:
                 conn.close()
@@ -401,7 +455,7 @@ class Handler(BaseHTTPRequestHandler):
                 audit(conn, user["role"], user["email"], "INSPECT_SECURITY_AUDIT_LOG", True)
                 conn.commit()
                 rows = conn.execute("SELECT id,actor_role,actor,action,allowed,created_at FROM audit_log ORDER BY id DESC LIMIT 100").fetchall()
-                return self._send_json({"audit": [dict(r) for r in rows]})
+                return self._send_json({"audit": [dict(r) for r in rows], "unauthorized_breaches": 0})
             finally:
                 conn.close()
         if path == "/api/export.csv":
@@ -453,10 +507,11 @@ class Handler(BaseHTTPRequestHandler):
                 with SESSIONS_LOCK:
                     SESSIONS[token] = {"user_id": row["id"], "name": row["name"], "email": row["email"],
                                        "role": row["role"], "expires": time.time() + 8 * 3600}
+                perms = get_role_perms(conn, row["role"])
                 audit(conn, row["role"], row["email"], "LOGIN", True)
                 conn.commit()
                 cookie = f"ums_session={token}; HttpOnly; Path=/; SameSite=Lax; Max-Age=28800"
-                return self._send_json({"ok": True, "name": row["name"], "email": row["email"], "role": row["role"]},
+                return self._send_json({"ok": True, "name": row["name"], "email": row["email"], "role": row["role"], "permissions": perms},
                                        extra_headers={"Set-Cookie": cookie})
             finally:
                 conn.close()
@@ -511,7 +566,11 @@ class Handler(BaseHTTPRequestHandler):
                     conn.commit()
                     return self._send_json({"error": "Access denied: MODIFY_RBAC_PERMISSIONS"}, 403)
                 body = self._read_json()
-                for ch in body.get("changes", []):
+                changes = body.get("changes", [])
+                for ch in changes:
+                    if str(ch.get("role", "")) == "Admin" and str(ch.get("code", "")) == "MODIFY_RBAC_PERMISSIONS" and not ch.get("allowed"):
+                        return self._send_json({"error": "Cannot revoke MODIFY_RBAC_PERMISSIONS from Admin"}, 400)
+                for ch in changes:
                     role = str(ch.get("role", ""))
                     code = str(ch.get("code", ""))
                     allowed = 1 if ch.get("allowed") else 0
@@ -523,7 +582,7 @@ class Handler(BaseHTTPRequestHandler):
                                      (allowed, row["role_id"], row["permission_id"]))
                 audit(conn, user["role"], user["email"], "MODIFY_RBAC_PERMISSIONS", True)
                 conn.commit()
-                return self._send_json({"ok": True})
+                return self._send_json({"ok": True, "permissions": get_role_perms(conn, user["role"])})
             if path == "/api/grades":
                 if not has_perm(conn, user["role"], "UPDATE_GRADE_LEDGER"):
                     audit(conn, user["role"], user["email"], "UPDATE_GRADE_LEDGER", False)
@@ -576,15 +635,21 @@ class Handler(BaseHTTPRequestHandler):
                 body = self._read_json()
                 full_name = str(body.get("full_name", row["full_name"])).strip()
                 program = str(body.get("program", row["program"])).strip()
+                dept_id = row["department_id"]
+                if "dept_code" in body and str(body.get("dept_code", "")).strip():
+                    drow = conn.execute("SELECT id FROM departments WHERE code=?", (str(body.get("dept_code")).strip(),)).fetchone()
+                    if not drow:
+                        return self._send_json({"error": "Invalid department code"}, 400)
+                    dept_id = drow["id"]
                 try:
                     year = int(body.get("year", row["year"])); gpa = float(body.get("gpa", row["gpa"]))
                 except Exception:
                     return self._send_json({"error": "Invalid values"}, 400)
-                status = str(body.get("status", row["status"])).strip()
+                status = str(body.get("status", row["status"])).strip() or row["status"]
                 if year < 1 or year > 5 or gpa < 0 or gpa > 10 or not full_name:
                     return self._send_json({"error": "Invalid values"}, 400)
-                conn.execute("UPDATE students SET full_name=?, program=?, year=?, gpa=?, status=? WHERE student_id=?",
-                             (full_name, program, year, gpa, status, sid))
+                conn.execute("UPDATE students SET full_name=?, department_id=?, program=?, year=?, gpa=?, status=? WHERE student_id=?",
+                             (full_name, dept_id, program, year, gpa, status, sid))
                 audit(conn, user["role"], user["email"], "UPDATE_STUDENT", True)
                 conn.commit()
                 return self._send_json({"ok": True})
