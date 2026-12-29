@@ -438,10 +438,49 @@
     const courseF = $("grade-course-filter").value.trim().toLowerCase();
     try {
       const d = await api("/api/grades");
-      let rows = (d.grades || d.items || []).map(normGrade);
+      const allRows = (d.grades || d.items || []).map(normGrade);
+      const canEdit = d.can_edit !== undefined
+        ? Boolean(d.can_edit)
+        : ["admin", "faculty"].includes(String(state.user?.role || "").toLowerCase());
+
+      let rows = allRows.slice();
       if (stuF) rows = rows.filter((g) => g.studentId.toLowerCase().includes(stuF) || g.name.toLowerCase().includes(stuF));
       if (courseF) rows = rows.filter((g) => g.course.toLowerCase().includes(courseF));
-      if (!rows.length) { $("grades-table-wrap").innerHTML = '<div class="empty-state">No grade records found.</div>'; return; }
+
+      const roBar = !canEdit ? `<div class="readonly-bar">
+        <div class="readonly-bar-info">
+          <span class="stamp stamp-amber">READ-ONLY</span>
+          <span>Your <strong>${esc(state.user?.role || "role")}</strong> account lacks <code>UPDATE_GRADE_LEDGER</code>. Edit buttons are locked.</span>
+        </div>
+        <button type="button" class="btn btn-vermilion-outline btn-xs" id="probe-grade-403"${allRows.length ? "" : " disabled"}>Test 403 DENY</button>
+      </div>` : "";
+
+      const wireProbe = () => {
+        const probeBtn = $("probe-grade-403");
+        if (!probeBtn || !allRows.length) return;
+        const sample = allRows[0];
+        probeBtn.addEventListener("click", async () => {
+          probeBtn.disabled = true;
+          try {
+            await api("/api/grades", {
+              method: SCHEMA.gradeMethod || "POST",
+              body: { student_id: Number(sample.studentId), course_code: sample.course, marks: sample.score }
+            });
+            toast("UPDATE_GRADE_LEDGER is now permitted — reloading ledger.", "info");
+            await loadGrades();
+          } catch (err) {
+            toast("RBAC Demo — HTTP " + (err.status || 403) + ": " + err.message + " (logged as DENY in 06 Audit Log).", "deny");
+          } finally {
+            if (document.body.contains(probeBtn)) probeBtn.disabled = false;
+          }
+        });
+      };
+
+      if (!rows.length) {
+        $("grades-table-wrap").innerHTML = roBar + '<div class="empty-state">No grade records found.</div>';
+        wireProbe();
+        return;
+      }
 
       const byStudent = new Map();
       rows.forEach((g, idx) => {
@@ -456,7 +495,7 @@
         return a.localeCompare(b, undefined, { numeric: true });
       });
 
-      $("grades-table-wrap").innerHTML = `
+      $("grades-table-wrap").innerHTML = roBar + `
         <table class="ledger-table">
           <thead><tr><th style="width:120px">Roll No.</th><th>Courses (Marks · Grade · Updated)</th><th class="center" style="width:105px">Avg</th></tr></thead>
           <tbody>${groups.map(([sid, items]) => {
@@ -473,12 +512,15 @@
               <td style="padding:6px 12px">
                 <div class="course-stack">${items.map((g) => {
                   const pct = Math.max(0, Math.min(100, g.score)), t = scoreTone(pct);
+                  const actionBtn = canEdit
+                    ? `<button type="button" class="btn btn-outline btn-xs" data-gr="${g._idx}">Edit</button>`
+                    : `<button type="button" class="btn btn-outline btn-xs" disabled title="Read-only: missing UPDATE_GRADE_LEDGER">Read-Only</button>`;
                   return `<div class="course-row">
                     <div><strong class="mono">${esc(g.course)}</strong>${g.title ? `<div class="muted" style="font-size:.7rem">${esc(g.title)}</div>` : ""}</div>
                     <div class="marks-cell"><div class="marks-bar"><div class="marks-fill ${t}" style="width:${pct}%"></div></div><span class="marks-num">${pct.toFixed(1)}</span></div>
                     <div style="text-align:center"><span class="stamp stamp-${t}">${esc(g.letter)}</span></div>
                     <div class="course-meta">${esc(g.updatedBy)}${g.updatedAt ? `<br><span>${esc(g.updatedAt)}</span>` : ""}</div>
-                    <div style="text-align:right"><button type="button" class="btn btn-outline btn-xs" data-gr="${g._idx}">Edit</button></div>
+                    <div style="text-align:right">${actionBtn}</div>
                   </div>`;
                 }).join("")}</div>
               </td>
@@ -490,6 +532,7 @@
           }).join("")}</tbody>
         </table>`;
 
+      wireProbe();
       $("grades-table-wrap").querySelectorAll("[data-gr]").forEach((b) => {
         const g = rows[Number(b.dataset.gr)];
         b.addEventListener("click", () => {
